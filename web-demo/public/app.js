@@ -403,8 +403,12 @@
       ? setupSelections.requirementSubject : subjectName;
     const selectedTeacher = state.teachers.some((teacher) => teacher.name === setupSelections.teacherName)
       ? setupSelections.teacherName : state.teachers[0]?.name || "";
-    const selectedRoomType = setupSelections.roomType
+    const preferredRoomType = setupSelections.roomType
       || (state.classrooms.length ? "classroom" : "laboratory");
+    const selectedRoomType = preferredRoomType === "classroom" && state.classrooms.length
+      ? "classroom"
+      : state.labs.length ? "laboratory" : "classroom";
+    setupSelections.roomType = selectedRoomType;
     const roomOptions = selectedRoomType === "laboratory" ? state.labs : state.classrooms;
     const selectedRoom = roomOptions.includes(setupSelections.roomName)
       ? setupSelections.roomName : roomOptions[0] || "";
