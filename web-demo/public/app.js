@@ -35,7 +35,7 @@
     "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
   })[char]);
   const card = (html, className = "") => `<div class="card ${className}">${html}</div>`;
-  const heading = (title) => `<div class="page-head">${esc(title)}</div>`;
+  const heading = (title) => `<div class="page-head"><h1>${esc(title)}</h1></div>`;
   const allTimetable = () => Object.entries(state.generated_timetable).flatMap(
     ([day, classes]) => Object.entries(classes).flatMap(
       ([className, periods]) => Object.entries(periods).map(([period, item]) => ({
@@ -50,6 +50,8 @@
       theme: "dark",
       periodsPerDay: 8,
       weekdays: "",
+      startTime: "09:00",
+      periodMinutes: 60,
     };
     try {
       const saved = JSON.parse(localStorage.getItem(preferenceKey) || "{}");
@@ -62,6 +64,10 @@
         weekdays: typeof saved.weekdays === "string" && saved.weekdays.length <= 200
           ? saved.weekdays
           : defaults.weekdays,
+        startTime: /^\d{2}:\d{2}$/.test(saved.startTime || "") ? saved.startTime : defaults.startTime,
+        periodMinutes: Number.isInteger(saved.periodMinutes) && saved.periodMinutes >= 1 && saved.periodMinutes <= 240
+          ? saved.periodMinutes
+          : defaults.periodMinutes,
       };
     } catch {
       preferenceStorageError = true;
@@ -144,7 +150,9 @@
           <button class="theme-toggle login-theme-toggle" id="login-theme-toggle" type="button">
             <span class="toggle-track" aria-hidden="true"><i></i></span> Dark Mode
           </button>
-          <p class="tiny credentials-hint">Default: admin / admin123</p>
+          <p class="tiny credentials-hint">${["localhost", "127.0.0.1"].includes(location.hostname)
+            ? "Local account: use the username and password configured when starting this app."
+            : "Demo account: admin / admin123"}</p>
           <p class="tiny login-status" id="login-status" role="status">${esc(message)}</p>
         </form>
       </div>
@@ -458,12 +466,12 @@
         room.room_type === roomType && room.capacity >= classCapacity,
       );
       return `<tr>
-      <td>${esc(entry.day)}</td><td>${esc(entry.department)}<small>${esc(entry.academic_year)} · ${esc(entry.semester)} · ${esc(entry.section)}</small></td>
-      <td>${esc(entry.class_name)}</td><td>${esc(entry.subject)}<small>${esc(entry.subject_code)}</small></td>
-      <td>${esc(entry.teacher)}</td><td>${esc(entry.start_time)}–${esc(entry.end_time)}</td>
-      <td><span class="type-badge ${entry.entry_type === "practical" ? "practical" : "lecture"}">${entry.entry_type === "practical" ? "Practical / Lab" : "Lecture"}</span></td>
-      <td>${esc(entry.room)}</td><td>${esc(entry.period)}</td>
-      <td>${state.college_schedule_validated ? `<button class="btn timetable-edit" type="button" data-edit-row="${index}">Edit</button>` : `<span class="subtle">—</span>`}</td></tr>
+      <td data-label="Day">${esc(entry.day)}</td><td data-label="Department">${esc(entry.department)}<small>${esc(entry.academic_year)} · ${esc(entry.semester)} · ${esc(entry.section)}</small></td>
+      <td data-label="Class">${esc(entry.class_name)}</td><td data-label="Subject">${esc(entry.subject)}<small>${esc(entry.subject_code)}</small></td>
+      <td data-label="Teacher">${esc(entry.teacher)}</td><td data-label="Time">${esc(entry.start_time)}–${esc(entry.end_time)}</td>
+      <td data-label="Type"><span class="type-badge ${entry.entry_type === "practical" ? "practical" : "lecture"}">${entry.entry_type === "practical" ? "Practical / Lab" : "Lecture"}</span></td>
+      <td data-label="Room">${esc(entry.room)}</td><td data-label="Period">${esc(entry.period)}</td>
+      <td data-label="Action">${state.college_schedule_validated ? `<button class="btn timetable-edit" type="button" data-edit-row="${index}">Edit</button>` : `<span class="subtle">—</span>`}</td></tr>
       ${state.college_schedule_validated ? `<tr class="editor-row" id="editor-${index}" hidden><td colspan="10"><form class="timetable-edit-form" data-index="${index}">
         <label class="field-label">Qualified teacher<select class="select" name="teacher">${qualifiedTeachers.map((teacher) => `<option value="${esc(teacher.name)}" ${teacher.name === entry.teacher ? "selected" : ""}>${esc(teacher.name)}</option>`).join("")}</select></label>
         <label class="field-label">Room<select class="select" name="room">${usableRooms.map((room) => `<option value="${esc(room.room_name)}" ${room.room_name === entry.room ? "selected" : ""}>${esc(room.room_name)} (${room.capacity} seats)</option>`).join("")}</select></label>
@@ -477,9 +485,9 @@
       : card(`<p class="notice">No validated college-wide schedule is saved yet. Configure academic data, then generate a week.</p>`, "panel");
     return `${heading("Generate Timetable")}<div class="page-content">
       ${card(`<form id="generate-form">
-        <div class="settings-grid"><label class="field-label">Actual periods per day<input class="input" type="number" name="periods_per_day" min="1" max="12" placeholder="Enter actual count" required></label>
-          <label class="field-label">Actual college start time<input class="input" type="time" name="start_time" required></label>
-          <label class="field-label">Actual minutes per period<input class="input" type="number" name="period_minutes" min="1" max="240" placeholder="Enter duration" required></label></div>
+        <div class="settings-grid"><label class="field-label">Actual periods per day<input class="input" type="number" name="periods_per_day" min="1" max="12" value="${preferences.periodsPerDay}" required></label>
+          <label class="field-label">Actual college start time<input class="input" type="time" name="start_time" value="${esc(preferences.startTime)}" required></label>
+          <label class="field-label">Actual minutes per period<input class="input" type="number" name="period_minutes" min="1" max="240" value="${preferences.periodMinutes}" required></label></div>
         <p class="notice">The fixed schedule is Monday, Tuesday, Wednesday, Thursday, Friday, Saturday. Sunday is never generated. Set the actual start time and period duration used by your college.</p>
         <button class="btn" type="submit">Generate and Validate Full Week</button><p class="tiny" data-status role="status"></p><div id="generation-validation" aria-live="polite"></div>
       </form>`, "panel")}
@@ -498,12 +506,22 @@
   }
 
   function history() {
-    const rows = state.history.map((entry) => `<tr><td>${esc(entry.class_name)}</td><td>${esc(entry.day)}</td>
+    const snapshots = state.schedule_history || [];
+    const snapshotCards = snapshots.map((snapshot, index) => {
+      const days = [...new Set(snapshot.entries.map((entry) => entry.day))].length;
+      const classes = new Set(snapshot.entries.map((entry) => entry.class_name)).size;
+      return card(`<div class="history-card-head"><div><strong>Schedule version ${snapshots.length - index}</strong><small>${esc(snapshot.created_at)}</small></div><span class="type-badge lecture">${snapshot.entries.length} entries</span></div>
+        <div class="history-stats"><span>${days} days</span><span>${classes} classes</span></div>`, "history-card");
+    }).join("");
+    const currentRows = state.history.map((entry) => `<tr><td>${esc(entry.class_name)}</td><td>${esc(entry.day)}</td>
       <td>${esc(entry.period)}</td><td>${esc(entry.subject)}</td><td>${esc(entry.teacher)}</td>
       <td>${esc(entry.room)}</td><td>${esc(entry.created_at)}</td></tr>`).join("");
-    return `${heading("View History")}<div class="page-content">${card(`<div class="table-wrap"><table>
+    return `${heading("Schedule History")}<div class="page-content">
+      ${snapshotCards ? `<div class="history-grid">${snapshotCards}</div>` : card(`<p class="subtle">Previous generated versions will appear here after the next successful generation.</p>`, "panel")}
+      ${card(`<h2>Current timetable activity</h2><div class="table-wrap"><table>
       <thead><tr><th>CLASS</th><th>DAY</th><th>PERIOD</th><th>SUBJECT</th><th>TEACHER</th><th>ROOM</th><th>UPDATED</th></tr></thead>
-      <tbody>${rows || `<tr><td colspan="7">No timetable entries saved yet.</td></tr>`}</tbody></table></div>`, "panel")}</div>`;
+      <tbody>${currentRows || `<tr><td colspan="7">No timetable entries saved yet.</td></tr>`}</tbody></table></div>`, "panel")}
+    </div>`;
   }
 
   function analytics() {
@@ -514,11 +532,13 @@
     const max = Math.max(1, ...Object.values(counts));
     const rows = state.teachers.map((teacher) => {
       const total = counts[teacher.name] || 0;
-      const risk = Math.min(Math.round(((total / 40 * 0.4) + (Math.min(total / 2, 6) / 4 * 0.6)) * 100), 100);
-      const color = risk > 70 ? "#ef4444" : risk > 40 ? "#f59e0b" : "#22c55e";
+      const load = Math.min(Math.round((total / 24) * 100), 100);
+      const color = load > 90 ? "#ef4444" : load > 70 ? "#f59e0b" : "#22c55e";
+      const level = load > 90 ? "Very high" : load > 70 ? "High" : load > 40 ? "Balanced" : "Light";
       return card(`<strong>${esc(teacher.name)}</strong>
         <span class="bar"><i style="width:${Math.max(4, total / max * 100)}%;background:${color}"></i></span>
-        <span>${total} periods</span><b style="color:${color}">Risk: ${risk}%</b>`, "bar-row");
+        <span>${total} periods</span><b style="color:${color}">${level} · ${load}% load</b>
+        <small class="analytics-explain">Relative to a 24-period weekly reference</small>`, "bar-row");
     }).join("");
     return `${heading("Workload Analytics")}<div class="page-content">${rows || `<p class="subtle">No teachers available.</p>`}</div>`;
   }
@@ -626,6 +646,12 @@
             <label class="field-label" for="settings-periods">Default periods per day
               <input class="input" id="settings-periods" name="periodsPerDay" type="number" min="1" max="12" value="${preferences.periodsPerDay}" required>
             </label>
+            <label class="field-label" for="settings-start">Default college start time
+              <input class="input" id="settings-start" name="startTime" type="time" value="${esc(preferences.startTime)}" required>
+            </label>
+            <label class="field-label" for="settings-period-minutes">Default minutes per period
+              <input class="input" id="settings-period-minutes" name="periodMinutes" type="number" min="1" max="240" value="${preferences.periodMinutes}" required>
+            </label>
             <label class="field-label" for="settings-days">Default timetable days (comma separated)
               <input class="input" id="settings-days" name="weekdays" maxlength="200" value="${esc(days)}" required>
             </label>
@@ -682,9 +708,12 @@
   function render(next = page) {
     page = pages[next] ? next : "dashboard";
     main.innerHTML = pages[page]();
-    document.querySelectorAll(".nav").forEach((button) =>
-      button.classList.toggle("active", button.dataset.page === page),
-    );
+    document.querySelectorAll(".nav").forEach((button) => {
+      const active = button.dataset.page === page;
+      button.classList.toggle("active", active);
+      if (active) button.setAttribute("aria-current", "page");
+      else button.removeAttribute("aria-current");
+    });
     document.querySelector(".assistant-nav").classList.toggle("active", page === "assistant");
     bindPageEvents();
   }
@@ -731,6 +760,8 @@
           theme: values.theme,
           periodsPerDay: Number(values.periodsPerDay),
           weekdays: days.join(", "),
+          startTime: values.startTime,
+          periodMinutes: Number(values.periodMinutes),
         };
         replyLanguage = preferences.replyLanguage;
         lightMode = preferences.theme === "light";
@@ -899,6 +930,8 @@
             method: "POST", body: JSON.stringify(values),
           });
           preferences.periodsPerDay = values.periods_per_day;
+          preferences.startTime = values.start_time;
+          preferences.periodMinutes = values.period_minutes;
           savePreferences();
           activeWeekday = "Monday";
           weeklyView = true;
@@ -1019,6 +1052,7 @@
         userBubble.className = "bubble user";
         userBubble.textContent = prompt;
         chat.append(userBubble);
+        chat.scrollTop = chat.scrollHeight;
         $("#assistant-status").textContent = "Working…";
         const send = form.querySelector('[type="submit"]');
         send.disabled = true;

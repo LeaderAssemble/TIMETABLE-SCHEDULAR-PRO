@@ -34,6 +34,7 @@ from college_scheduler import (
     ScheduleValidationError,
     WEEKDAYS,
     generate_college_timetable,
+    validate_weekly_schedule,
 )
 
 
@@ -187,9 +188,15 @@ def initialize_database() -> None:
                 PRIMARY KEY (class_name, subject_name)
             );
             CREATE TABLE IF NOT EXISTS college_room_details (
-                room_name TEXT PRIMARY KEY,
+                room_name TEXT NOT NULL,
                 room_type TEXT NOT NULL,
-                capacity INTEGER NOT NULL
+                capacity INTEGER NOT NULL,
+                PRIMARY KEY (room_name, room_type)
+            );
+            CREATE TABLE IF NOT EXISTS timetable_snapshots (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                entries_json TEXT NOT NULL
             );
             CREATE TABLE IF NOT EXISTS teacher_unavailability (
                 teacher_name TEXT NOT NULL,
@@ -239,6 +246,28 @@ def initialize_database() -> None:
                 connection.execute(
                     f"ALTER TABLE timetable_entries ADD COLUMN {column} {declaration}"
                 )
+
+        room_columns = connection.execute("PRAGMA table_info(college_room_details)").fetchall()
+        room_primary_keys = [row["name"] for row in room_columns if row["pk"]]
+        if room_primary_keys == ["room_name"]:
+            connection.execute(
+                "ALTER TABLE college_room_details RENAME TO college_room_details_legacy"
+            )
+            connection.execute(
+                """
+                CREATE TABLE college_room_details (
+                    room_name TEXT NOT NULL,
+                    room_type TEXT NOT NULL,
+                    capacity INTEGER NOT NULL,
+                    PRIMARY KEY (room_name, room_type)
+                )
+                """
+            )
+            connection.execute(
+                "INSERT INTO college_room_details (room_name, room_type, capacity) "
+                "SELECT room_name, room_type, capacity FROM college_room_details_legacy"
+            )
+            connection.execute("DROP TABLE college_room_details_legacy")
         if not SEED_DEMO_DATA:
             connection.commit()
             return
@@ -432,7 +461,7 @@ def generate_configured_week(
         )
     ]
     configured_rooms = {
-        row["room_name"]: dict(row)
+        (row["room_name"], row["room_type"]): dict(row)
         for row in connection.execute(
             "SELECT room_name, room_type, capacity FROM college_room_details"
         )
@@ -443,7 +472,7 @@ def generate_configured_week(
         ("laboratory", active_laboratories),
     ):
         for name in sorted(names):
-            details = configured_rooms.get(name)
+            details = configured_rooms.get((name, room_type))
             rooms.append({
                 "room_name": name,
                 "room_type": details["room_type"] if details else room_type,
@@ -480,6 +509,19 @@ def generate_configured_week(
         start_time=start_time,
         period_minutes=period_minutes,
     )
+    previous_entries = [
+        dict(row)
+        for row in connection.execute(
+            "SELECT class_name, day, period, subject, teacher, room, department, "
+            "academic_year, semester, section, subject_code, start_time, end_time, "
+            "entry_type, practical_session FROM timetable_entries ORDER BY id"
+        )
+    ]
+    if previous_entries:
+        connection.execute(
+            "INSERT INTO timetable_snapshots (entries_json) VALUES (?)",
+            (json.dumps(previous_entries),),
+        )
     connection.execute("DELETE FROM timetable_entries")
     connection.executemany(
         "INSERT INTO timetable_entries "
@@ -643,11 +685,24 @@ def fetch_state(connection: sqlite3.Connection) -> dict:
             "FROM feedback ORDER BY created_at DESC, id DESC LIMIT 100"
         )
     ]
-    ai_history = [
+    ai_history_rows = [
         dict(row)
         for row in connection.execute(
-            "SELECT role, content FROM ai_history ORDER BY created_at ASC, id ASC LIMIT 40"
+            "SELECT role, content FROM ai_history ORDER BY created_at DESC, id DESC LIMIT 40"
         )
+    ]
+    ai_history = list(reversed(ai_history_rows))
+    schedule_history = [
+        {
+            "id": row["id"],
+            "created_at": row["created_at"],
+            "entries": json.loads(row["entries_json"]),
+        }
+        for row in connection.execute(
+            "SELECT id, created_at, entries_json FROM timetable_snapshots "
+            "ORDER BY created_at DESC, id DESC LIMIT 20"
+        )
+        if row["entries_json"]
     ]
     deleted = {
         category: asset_names(table, deleted=True)
@@ -676,6 +731,7 @@ def fetch_state(connection: sqlite3.Connection) -> dict:
         "schedule_validation": schedule_validation,
         "days": [day for day in WEEKDAYS if day in timetable],
         "history": history,
+        "schedule_history": schedule_history,
         "feedback": feedback,
         "ai_history": ai_history,
         "deleted": deleted,
@@ -1403,8 +1459,8 @@ class PreviewHandler(SimpleHTTPRequestHandler):
                     raise ValueError("Room capacity must be between 1 and 5000.")
                 connection.execute(
                     "INSERT INTO college_room_details (room_name, room_type, capacity) "
-                    "VALUES (?, ?, ?) ON CONFLICT(room_name) DO UPDATE SET "
-                    "room_type=excluded.room_type, capacity=excluded.capacity",
+                    "VALUES (?, ?, ?) "
+                    "ON CONFLICT(room_name, room_type) DO UPDATE SET capacity=excluded.capacity",
                     (room_name, room_type, capacity),
                 )
                 invalidate_schedule_validation(connection)
@@ -1640,19 +1696,6 @@ class PreviewHandler(SimpleHTTPRequestHandler):
                 (teacher_name, current["subject"]),
             ).fetchone():
                 raise ValueError("The selected teacher is not qualified for this subject.")
-            room = connection.execute(
-                "SELECT room_type, capacity FROM college_room_details WHERE room_name = ?",
-                (room_name,),
-            ).fetchone()
-            if not room:
-                raise ValueError("Configure the selected room's type and capacity first.")
-            active_rooms = (
-                _active_names(connection, "lab_rooms")
-                if room["room_type"] == "laboratory"
-                else _active_names(connection, "classrooms")
-            )
-            if room_name not in active_rooms:
-                raise ValueError("The selected room is no longer active.")
             requirement = connection.execute(
                 "SELECT requires_lab FROM college_requirements "
                 "WHERE class_name = ? AND subject_name = ?",
@@ -1665,6 +1708,28 @@ class PreviewHandler(SimpleHTTPRequestHandler):
                 and requirement["requires_lab"]
                 else "classroom"
             )
+            room = connection.execute(
+                "SELECT room_type, capacity FROM college_room_details "
+                "WHERE room_name = ? AND room_type = ?",
+                (room_name, required_type),
+            ).fetchone()
+            if not room:
+                configured_as_different_type = connection.execute(
+                    "SELECT 1 FROM college_room_details WHERE room_name = ?",
+                    (room_name,),
+                ).fetchone()
+                if configured_as_different_type:
+                    raise ValueError(
+                        f"This entry requires a configured {required_type}."
+                    )
+                raise ValueError("Configure the selected room's type and capacity first.")
+            active_rooms = (
+                _active_names(connection, "lab_rooms")
+                if room["room_type"] == "laboratory"
+                else _active_names(connection, "classrooms")
+            )
+            if room_name not in active_rooms:
+                raise ValueError("The selected room is no longer active.")
             if room["room_type"] != required_type:
                 raise ValueError(f"This entry requires a configured {required_type}.")
             class_size = connection.execute(
@@ -1712,6 +1777,40 @@ class PreviewHandler(SimpleHTTPRequestHandler):
                 f"({placeholders})",
                 (teacher_name, room_name, *row_ids),
             )
+            periods_per_day = connection.execute(
+                "SELECT COALESCE(MAX(period), 1) AS periods FROM timetable_entries"
+            ).fetchone()["periods"]
+            classes = [
+                dict(row)
+                for row in connection.execute(
+                    "SELECT class_name, department, academic_year, semester, section, capacity "
+                    "FROM college_class_details"
+                )
+            ]
+            requirements = [
+                dict(row)
+                for row in connection.execute(
+                    "SELECT class_name, subject_name, teacher_name, lecture_count, "
+                    "practical_count, practical_block_size, requires_lab "
+                    "FROM college_requirements"
+                )
+            ]
+            entries = [
+                dict(row)
+                for row in connection.execute(
+                    "SELECT class_name, day, period, subject, teacher, room, department, "
+                    "academic_year, semester, section, subject_code, start_time, end_time, "
+                    "entry_type, practical_session FROM timetable_entries"
+                )
+            ]
+            validation_errors = validate_weekly_schedule(
+                entries, classes, requirements, periods_per_day
+            )
+            if validation_errors:
+                raise ValueError(
+                    "Manual edit was rejected because it would invalidate the weekly timetable: "
+                    + " ".join(validation_errors[:3])
+                )
             return {"ok": True}
 
         if path == "/api/feedback":
