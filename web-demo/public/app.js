@@ -415,10 +415,17 @@
     const savedRoom = state.room_details.find((room) =>
       room.room_name === selectedRoom && room.room_type === selectedRoomType,
     ) || {};
-    const requirements = state.requirements.map((item) => `<div class="row-card">
+    const weeklyPeriodsConfigured = state.requirements.reduce(
+      (total, item) => total + item.lecture_count + item.practical_count * item.practical_block_size,
+      0,
+    );
+    const requirements = state.requirements.map((item) => `<div class="row-card requirement-record" data-search="${esc(`${item.class_name} ${item.subject_name} ${item.teacher_name || ""}`.toLocaleLowerCase())}">
       <strong>${esc(item.class_name)} · ${esc(item.subject_name)}
         <small>${item.lecture_count} lectures · ${item.practical_count} practical sessions × ${item.practical_block_size} periods${item.teacher_name ? ` · ${esc(item.teacher_name)}` : " · auto-assign"}</small></strong>
-      <button class="btn red" type="button" data-delete-requirement="${esc(item.class_name)}" data-subject="${esc(item.subject_name)}">Remove</button>
+      <div class="requirement-actions">
+        <button class="btn requirement-edit" type="button" data-edit-requirement="${esc(item.class_name)}" data-subject="${esc(item.subject_name)}">Edit</button>
+        <button class="btn red" type="button" data-delete-requirement="${esc(item.class_name)}" data-subject="${esc(item.subject_name)}">Remove</button>
+      </div>
     </div>`).join("") || `<p class="subtle">No weekly course requirements configured yet.</p>`;
     const savedClass = state.class_details[className] || {};
     const savedSubject = state.subject_details[subjectName] || {};
@@ -584,7 +591,12 @@
             <label class="setup-check"><input type="checkbox" name="requires_lab" ${selectedRequirement.requires_lab === undefined || selectedRequirement.requires_lab ? "checked" : ""}><span><strong>Practical sessions require a laboratory</strong><small>Turn this off only when practicals can use standard classrooms.</small></span></label>
             <div class="setup-form-footer"><p class="tiny">Teacher choices are filtered to people qualified for this subject.</p><button class="btn" type="submit">Save course load</button></div><p class="tiny" data-status role="status"></p>
           </form>`}
-          <div class="configured-loads"><div class="configured-loads-title"><h3>Configured course loads</h3><span>${state.requirements.length} total</span></div>${requirements}</div>`, "panel setup-workspace")}
+          <div class="configured-loads">
+            <div class="configured-loads-title"><div><h3>Configured course loads</h3><span>${state.requirements.length} class-subject mappings · ${weeklyPeriodsConfigured} weekly periods</span></div><span>${state.requirements.length} total</span></div>
+            ${state.requirements.length ? `<label class="sr-only" for="requirement-search">Search configured course loads</label><input class="input requirement-search" id="requirement-search" type="search" placeholder="Find a class, subject, or teacher...">` : ""}
+            <div id="requirement-list">${requirements}</div>
+            <p class="tiny requirement-no-results" hidden>No course loads match this search.</p>
+          </div>`, "panel setup-workspace")}
       </div>
       <div class="setup-stage" data-setup-panel="faculty" ${activeSetupStep !== "faculty" ? "hidden" : ""}>
         ${card(`<div class="setup-panel-heading"><span class="setup-icon">05</span><div><span class="eyebrow">REAL-WORLD CONSTRAINTS</span><h2>Faculty expertise & availability</h2><p>Only qualified, available teachers are considered by the scheduler. Set subject expertise first, then mark the periods each teacher cannot teach.</p></div></div>
@@ -1175,6 +1187,27 @@
           summary.textContent = count ? `${count} unavailable slot(s) marked.` : "No blocked slots · available all week.";
         }
       });
+      $("#requirement-search")?.addEventListener("input", (event) => {
+        const query = event.currentTarget.value.trim().toLocaleLowerCase();
+        let visibleCount = 0;
+        main.querySelectorAll(".requirement-record").forEach((row) => {
+          row.hidden = !row.dataset.search.includes(query);
+          if (!row.hidden) visibleCount += 1;
+        });
+        const noResults = $(".requirement-no-results");
+        if (noResults) noResults.hidden = visibleCount > 0;
+      });
+      main.querySelectorAll("[data-edit-requirement]").forEach((button) =>
+        button.addEventListener("click", () => {
+          if (!requirementClass || !requirementSubject) return;
+          requirementClass.value = button.dataset.editRequirement;
+          requirementClass.dispatchEvent(new Event("change", { bubbles: true }));
+          requirementSubject.value = button.dataset.subject;
+          requirementSubject.dispatchEvent(new Event("change", { bubbles: true }));
+          $("#setup-lecture-count").focus();
+          $("#setup-lecture-count").scrollIntoView({ behavior: "smooth", block: "center" });
+        }),
+      );
       main.querySelectorAll("[data-delete-requirement]").forEach((button) => {
         button.addEventListener("click", async () => {
           try {

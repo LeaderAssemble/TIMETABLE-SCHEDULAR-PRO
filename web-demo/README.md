@@ -47,7 +47,9 @@ availability. Its readiness indicator points to incomplete records before
 generation. Assign subject expertise from **Manage Assets → Teachers**; in
 College Setup, select unavailable periods in the weekly grid (leave all slots
 clear to confirm full-week availability). Each save refreshes the checklist,
-and **Review & generate** opens the schedule-generation form.
+and **Review & generate** opens the schedule-generation form. Course-load
+records can be searched and edited in place; the setup view shows the total
+mapped loads and weekly periods.
 
 1. In **Manage Assets**, add or verify every active class/section, subject,
    teacher, classroom, and lab. Set each teacher's subject expertise.

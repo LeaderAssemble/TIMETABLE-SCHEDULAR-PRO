@@ -670,6 +670,25 @@ h3 { font-size: 14px; }
 .configured-loads-title { margin-bottom: 10px; }
 .configured-loads-title h3 { margin: 0; }
 .configured-loads-title>span { color: var(--muted); font-size: 10px; }
+.configured-loads-title>div>span { display: block; margin-top: 5px; color: var(--pale); font-size: 10px; }
+.requirement-search { margin: 8px 0 12px; }
+.requirement-record { align-items: center; }
+.requirement-record strong { min-width: 0; flex: 1; }
+.requirement-actions { display: flex; flex: 0 0 auto; gap: 6px; }
+.requirement-actions .btn { min-height: 34px; padding: 6px 10px; font-size: 10px; }
+.requirement-edit { border: 1px solid var(--border); background: transparent; color: var(--pale); }
+.requirement-no-results { padding: 10px; text-align: center; }
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
 .setup-expertise-callout {
   display: flex;
   align-items: center;
