@@ -16,6 +16,16 @@
   let expertiseTeacher = "";
   let activeWeekday = "Monday";
   let weeklyView = false;
+  let activeSetupStep = "classes";
+  const setupSelections = {
+    className: "",
+    subjectName: "",
+    requirementClass: "",
+    requirementSubject: "",
+    roomName: "",
+    roomType: "",
+    teacherName: "",
+  };
   const timetableFilters = {
     department: "",
     semester: "",
@@ -212,15 +222,12 @@
           values.requires_lab = form.querySelector('[name="requires_lab"]').checked;
         } else if (form.dataset.setupKind === "availability") {
           values.periods_per_day = Number(values.periods_per_day);
-          const rawSlots = values.slots.trim();
-          values.unavailable = rawSlots
-            ? rawSlots.split(",").map((slot) => {
-                const match = slot.trim().match(/^([A-Za-z]+)\s*:\s*(\d+)$/);
-                if (!match) throw new Error(`Invalid unavailable slot: ${slot.trim()}. Use Day:period.`);
-                return { day: match[1], period: Number(match[2]) };
-              })
-            : [];
-          delete values.slots;
+          values.unavailable = [...form.querySelectorAll('input[name="unavailable_slots"]:checked')]
+            .map((input) => {
+              const [day, period] = input.value.split(":");
+              return { day, period: Number(period) };
+            });
+          delete values.unavailable_slots;
         }
       }
       if (path === "/api/assets") values.category = category;
@@ -230,6 +237,18 @@
       });
       if (onSuccess) onSuccess(form, result);
       await refresh(page);
+      if (path === "/api/college-setup") {
+        const panelByKind = {
+          class: "classes",
+          subject: "subjects",
+          room: "rooms",
+          requirement: "loads",
+          availability: "faculty",
+        };
+        const panel = main.querySelector(`[data-setup-panel="${panelByKind[form.dataset.setupKind]}"]`);
+        const refreshedStatus = panel?.querySelector("[data-status]");
+        if (refreshedStatus) refreshedStatus.textContent = "Saved. Your setup checklist has been refreshed.";
+      }
     } catch (error) {
       status.textContent = error.message;
     } finally {
@@ -334,32 +353,39 @@
 
   function collegeSetupWarnings() {
     const warnings = [];
+    if (!state.classes.length) warnings.push("Add at least one class or section in Manage Assets.");
+    if (!state.subjects.length) warnings.push("Add at least one subject in Manage Assets.");
+    if (!state.teachers.length) warnings.push("Add at least one teacher in Manage Assets.");
+    if (!state.classrooms.length && !state.labs.length) warnings.push("Add classrooms or labs in Manage Assets.");
     for (const className of state.classes) {
       const details = state.class_details[className];
-      if (!details) warnings.push(`Class ${className}: configure department, year, semester, section and capacity.`);
+      if (!details || !details.department || !details.academic_year || !details.semester
+        || !details.section || !details.capacity) {
+        warnings.push(`${className}: complete department, academic year, semester, section, and capacity.`);
+      }
       if (!state.requirements.some((item) => item.class_name === className)) {
-        warnings.push(`Class ${className}: add its weekly subject and practical requirements.`);
+        warnings.push(`${className}: add at least one weekly subject requirement.`);
       }
     }
     for (const subject of state.subjects) {
       if (!state.subject_details[subject]?.subject_code) {
-        warnings.push(`Subject ${subject}: configure its official subject code.`);
+        warnings.push(`Subject ${subject}: add its official subject code.`);
       }
     }
     for (const room of state.room_details) {
-      if (!room.capacity) warnings.push(`Room ${room.room_name}: configure the room capacity.`);
+      if (!room.capacity) warnings.push(`${room.room_type === "laboratory" ? "Lab" : "Room"} ${room.room_name}: add its usable seat capacity.`);
     }
     for (const requirement of state.requirements) {
       const eligible = state.teachers.filter((teacher) =>
         (state.teacher_expertise[teacher.name] || []).includes(requirement.subject_name),
       );
       if (!eligible.length) {
-        warnings.push(`${requirement.class_name} / ${requirement.subject_name}: assign a qualified teacher in Teacher Expertise.`);
+        warnings.push(`${requirement.class_name} / ${requirement.subject_name}: qualify a teacher in Manage Assets → Teachers.`);
       }
     }
     for (const teacher of state.teachers) {
       if (!(state.teacher_availability_configured || []).includes(teacher.name)) {
-        warnings.push(`Teacher ${teacher.name}: confirm availability in College Setup. An empty unavailable-slots list confirms full availability.`);
+        warnings.push(`Teacher ${teacher.name}: confirm availability; leave every slot open if they are available all week.`);
       }
     }
     return warnings;
@@ -367,66 +393,212 @@
 
   function collegeSetup() {
     const warnings = collegeSetupWarnings();
-    const className = state.classes[0] || "";
-    const subjectName = state.subjects[0] || "";
-    const classroom = state.classrooms[0] || "";
-    const lab = state.labs[0] || "";
-    const selectedTeacher = state.teachers[0]?.name || "";
+    const className = state.classes.includes(setupSelections.className)
+      ? setupSelections.className : state.classes[0] || "";
+    const subjectName = state.subjects.includes(setupSelections.subjectName)
+      ? setupSelections.subjectName : state.subjects[0] || "";
+    const requirementClass = state.classes.includes(setupSelections.requirementClass)
+      ? setupSelections.requirementClass : className;
+    const requirementSubject = state.subjects.includes(setupSelections.requirementSubject)
+      ? setupSelections.requirementSubject : subjectName;
+    const selectedTeacher = state.teachers.some((teacher) => teacher.name === setupSelections.teacherName)
+      ? setupSelections.teacherName : state.teachers[0]?.name || "";
+    const selectedRoomType = setupSelections.roomType
+      || (state.classrooms.length ? "classroom" : "laboratory");
+    const roomOptions = selectedRoomType === "laboratory" ? state.labs : state.classrooms;
+    const selectedRoom = roomOptions.includes(setupSelections.roomName)
+      ? setupSelections.roomName : roomOptions[0] || "";
+    const savedRoom = state.room_details.find((room) =>
+      room.room_name === selectedRoom && room.room_type === selectedRoomType,
+    ) || {};
     const requirements = state.requirements.map((item) => `<div class="row-card">
       <strong>${esc(item.class_name)} · ${esc(item.subject_name)}
-        <small>${item.lecture_count} lectures, ${item.practical_count} practical sessions × ${item.practical_block_size} periods${item.teacher_name ? ` · ${esc(item.teacher_name)}` : " · auto-assign qualified teacher"}</small></strong>
+        <small>${item.lecture_count} lectures · ${item.practical_count} practical sessions × ${item.practical_block_size} periods${item.teacher_name ? ` · ${esc(item.teacher_name)}` : " · auto-assign"}</small></strong>
       <button class="btn red" type="button" data-delete-requirement="${esc(item.class_name)}" data-subject="${esc(item.subject_name)}">Remove</button>
     </div>`).join("") || `<p class="subtle">No weekly course requirements configured yet.</p>`;
     const savedClass = state.class_details[className] || {};
     const savedSubject = state.subject_details[subjectName] || {};
-    const savedRoom = state.room_details.find((room) => room.room_name === (lab || classroom)) || {};
-    const roomDefaultType = lab ? "laboratory" : "classroom";
+    const selectedRequirement = state.requirements.find((item) =>
+      item.class_name === requirementClass && item.subject_name === requirementSubject,
+    ) || {};
     const savedUnavailability = selectedTeacher
-      ? (state.teacher_unavailability[selectedTeacher] || []).map((slot) => `${slot.day}:${slot.period}`).join(", ")
-      : "";
+      ? (state.teacher_unavailability[selectedTeacher] || []) : [];
+    const unavailableSet = new Set(savedUnavailability.map((slot) => `${slot.day}:${slot.period}`));
+    const periods = Number(preferences.periodsPerDay) || 8;
+    const availabilityGrid = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+      .map((day) => `<div class="availability-day" style="grid-template-columns:88px repeat(${periods},minmax(34px,1fr))"><strong>${day}</strong>${Array.from({ length: periods }, (_, index) => {
+        const period = index + 1;
+        const value = `${day}:${period}`;
+        return `<label class="availability-slot" title="${day}, period ${period}">
+          <input type="checkbox" name="unavailable_slots" value="${value}" ${unavailableSet.has(value) ? "checked" : ""} aria-label="Mark ${day} period ${period} unavailable">
+          <span>P${period}</span>
+        </label>`;
+      }).join("")}</div>`).join("");
+    const allClassesConfigured = state.classes.length > 0 && state.classes.every((name) => {
+      const details = state.class_details[name];
+      return details?.department && details.academic_year && details.semester && details.section && details.capacity;
+    });
+    const allSubjectsConfigured = state.subjects.length > 0
+      && state.subjects.every((name) => state.subject_details[name]?.subject_code);
+    const allRoomsConfigured = state.room_details.length > 0 && state.room_details.every((room) => room.capacity);
+    const allLoadsConfigured = state.classes.length > 0 && state.classes.every((name) =>
+      state.requirements.some((item) => item.class_name === name),
+    );
+    const allFacultyConfigured = state.teachers.length > 0
+      && state.teachers.every((teacher) => (state.teacher_availability_configured || []).includes(teacher.name))
+      && state.requirements.every((item) => state.teachers.some((teacher) =>
+        (state.teacher_expertise[teacher.name] || []).includes(item.subject_name),
+      ));
+    const setupSteps = [
+      {
+        id: "classes", title: "Class profiles", short: "Classes",
+        issues: state.classes.length
+          ? state.classes.filter((name) => {
+              const details = state.class_details[name];
+              return !(details?.department && details.academic_year && details.semester
+                && details.section && details.capacity);
+            }).length
+          : 1,
+        done: allClassesConfigured,
+      },
+      {
+        id: "subjects", title: "Subject codes", short: "Subjects",
+        issues: state.subjects.length
+          ? state.subjects.filter((name) => !state.subject_details[name]?.subject_code).length
+          : 1,
+        done: allSubjectsConfigured,
+      },
+      {
+        id: "rooms", title: "Rooms & labs", short: "Rooms",
+        issues: state.room_details.length
+          ? state.room_details.filter((room) => !room.capacity).length
+          : 1,
+        done: allRoomsConfigured,
+      },
+      {
+        id: "loads", title: "Weekly course loads", short: "Course loads",
+        issues: state.classes.length
+          ? state.classes.filter((name) => !state.requirements.some((item) => item.class_name === name)).length
+          : 1,
+        done: allLoadsConfigured,
+      },
+      {
+        id: "faculty", title: "Faculty & availability", short: "Faculty",
+        issues: (state.teachers.length
+          ? state.teachers.filter((teacher) => !(state.teacher_availability_configured || []).includes(teacher.name)).length
+          : 1) + state.requirements.filter((item) => !state.teachers.some((teacher) =>
+          (state.teacher_expertise[teacher.name] || []).includes(item.subject_name),
+        )).length,
+        done: allFacultyConfigured,
+      },
+    ];
+    if (!setupSteps.some((step) => step.id === activeSetupStep)) activeSetupStep = "classes";
+    const readySteps = setupSteps.filter((step) => step.done).length;
+    const readiness = Math.round((readySteps / setupSteps.length) * 100);
+    const firstIncomplete = setupSteps.find((step) => !step.done)?.id || "classes";
+    const currentStepIndex = setupSteps.findIndex((step) => step.id === activeSetupStep);
+    const currentStep = setupSteps[currentStepIndex];
+    const nextStep = setupSteps[currentStepIndex + 1];
+    const previousStep = setupSteps[currentStepIndex - 1];
+    const noActiveClasses = !state.classes.length;
+    const noActiveSubjects = !state.subjects.length;
+    const noActiveTeachers = !state.teachers.length;
+    const noActiveRooms = !state.classrooms.length && !state.labs.length;
+    const classOptions = (selected) => state.classes.length
+      ? `<option value="">Select a class...</option>${state.classes.map((name) => `<option value="${esc(name)}" ${name === selected ? "selected" : ""}>${esc(name)}</option>`).join("")}`
+      : `<option value="">Add a class in Manage Assets first</option>`;
+    const subjectOptions = (selected) => state.subjects.length
+      ? `<option value="">Select a subject...</option>${state.subjects.map((name) => `<option value="${esc(name)}" ${name === selected ? "selected" : ""}>${esc(name)}</option>`).join("")}`
+      : `<option value="">Add a subject in Manage Assets first</option>`;
+    const teacherOptions = state.teachers.length
+      ? `<option value="">Auto-match from Teacher Expertise</option>${state.teachers.map((teacher) => `<option value="${esc(teacher.name)}">${esc(teacher.name)}</option>`).join("")}`
+      : `<option value="">Add a teacher in Manage Assets first</option>`;
+    const tabMarkup = setupSteps.map((step, index) => `<button class="setup-step-tab ${step.id === activeSetupStep ? "active" : ""} ${step.done ? "complete" : ""}" type="button" data-setup-step="${step.id}" aria-current="${step.id === activeSetupStep ? "step" : "false"}">
+      <span class="setup-step-number">${step.done ? "✓" : index + 1}</span><span class="setup-step-copy"><strong>${step.short}</strong><small>${step.done ? "Ready" : `${step.issues} item${step.issues === 1 ? "" : "s"} to fix`}</small></span>
+    </button>`).join("");
+    const focusedWarnings = warnings.slice(0, 5);
+    const readinessCard = warnings.length
+      ? card(`<div class="setup-warning-head"><div><span class="eyebrow">READINESS CHECK</span><h2>${warnings.length} ${warnings.length === 1 ? "item needs" : "items need"} attention</h2></div><span class="setup-warning-count">${warnings.length}</span></div>
+        <ul class="validation-list">${focusedWarnings.map((warning) => `<li>${esc(warning)}</li>`).join("")}</ul>${warnings.length > focusedWarnings.length ? `<p class="tiny">And ${warnings.length - focusedWarnings.length} more setup item(s). Complete the guided steps above to clear them.</p>` : ""}`, "panel setup-warning")
+      : card(`<div class="setup-ready"><span aria-hidden="true">✓</span><div><strong>All setup checks passed</strong><small>Generation can now validate your weekly timetable against these real constraints.</small></div></div>`, "panel setup-ready-card");
     return `${heading("College Setup")}<div class="page-content">
-      <p class="notice">Generation is blocked until every active class, subject code, course load, eligible teacher, and room capacity is configured. No sample records are created.</p>
-      ${warnings.length ? card(`<h2>Setup warnings (${warnings.length})</h2><ul class="validation-list">${warnings.map((warning) => `<li>${esc(warning)}</li>`).join("")}</ul>`, "panel") : card(`<p class="success-text">All required college data is configured.</p>`, "panel")}
-      <div class="setup-grid">
-        ${card(`<h2>Class / Section Details</h2>
-          <form id="class-details-form">
-            <label class="field-label">Class / Section</label><select class="select" name="class_name" required>${state.classes.map((name) => `<option value="${esc(name)}">${esc(name)}</option>`).join("")}</select>
-            <label class="field-label">Department</label><input class="input" name="department" maxlength="120" required value="${esc(savedClass.department || "")}">
-            <label class="field-label">Academic year</label><input class="input" name="academic_year" maxlength="120" required value="${esc(savedClass.academic_year || "")}" placeholder="e.g. 2026-27">
-            <label class="field-label">Semester / Year</label><input class="input" name="semester" maxlength="120" required value="${esc(savedClass.semester || "")}">
-            <label class="field-label">Section / Group</label><input class="input" name="section" maxlength="120" required value="${esc(savedClass.section || "")}">
-            <label class="field-label">Student capacity</label><input class="input" type="number" name="capacity" min="1" max="5000" required value="${esc(savedClass.capacity || "")}">
-            <button class="btn" type="submit">Save Class Details</button><p class="tiny" data-status role="status"></p>
-          </form>`, "panel")}
-        ${card(`<h2>Subject Code</h2><form id="subject-details-form">
-          <label class="field-label">Subject</label><select class="select" name="subject_name" required>${state.subjects.map((name) => `<option value="${esc(name)}">${esc(name)}</option>`).join("")}</select>
-          <label class="field-label">Official subject code</label><input class="input" name="subject_code" maxlength="40" required value="${esc(savedSubject.subject_code || "")}">
-          <button class="btn" type="submit">Save Subject Code</button><p class="tiny" data-status role="status"></p>
-        </form>`, "panel")}
-        ${card(`<h2>Room Capacity</h2><form id="room-details-form">
-          <label class="field-label">Room type</label><select class="select" name="room_type"><option value="classroom" ${roomDefaultType === "classroom" ? "selected" : ""}>Classroom</option><option value="laboratory" ${roomDefaultType === "laboratory" ? "selected" : ""}>Laboratory</option></select>
-          <label class="field-label">Room</label><select class="select" name="room_name">${[...state.classrooms.map((name) => ({name, type: "classroom"})), ...state.labs.map((name) => ({name, type: "laboratory"}))].map((room) => `<option value="${esc(room.name)}" data-room-type="${room.type}" ${(room.name === savedRoom.room_name && room.type === savedRoom.room_type) ? "selected" : ""}>${esc(room.name)} (${room.type})</option>`).join("")}</select>
-          <label class="field-label">Seats</label><input class="input" type="number" name="capacity" min="1" max="5000" required value="${esc(savedRoom.capacity || "")}">
-          <button class="btn" type="submit">Save Room Capacity</button><p class="tiny" data-status role="status"></p>
-        </form>`, "panel")}
-        ${card(`<h2>Weekly Course Requirements</h2>
-          <form id="requirement-form">
-            <label class="field-label">Class / Section</label><select class="select" name="class_name" required>${state.classes.map((name) => `<option value="${esc(name)}">${esc(name)}</option>`).join("")}</select>
-            <label class="field-label">Subject</label><select class="select" name="subject_name" required>${state.subjects.map((name) => `<option value="${esc(name)}">${esc(name)}</option>`).join("")}</select>
-            <label class="field-label">Qualified teacher (or auto assign)</label><select class="select" name="teacher_name"><option value="">Auto-assign using Teacher Expertise</option>${state.teachers.map((teacher) => `<option value="${esc(teacher.name)}">${esc(teacher.name)}</option>`).join("")}</select>
-            <div class="settings-grid"><label class="field-label">Actual weekly lectures<input class="input" type="number" name="lecture_count" min="0" max="42" placeholder="Enter actual count" required></label>
-              <label class="field-label">Actual practical sessions<input class="input" type="number" name="practical_count" min="0" max="42" placeholder="Enter actual count" required></label></div>
-            <label class="field-label">Consecutive periods per practical (required when practicals &gt; 0)<input class="input" type="number" name="practical_block_size" min="2" max="6" placeholder="Enter actual block size"></label>
-            <label class="field-label"><input type="checkbox" name="requires_lab" checked> Practical sessions require a lab</label>
-            <button class="btn" type="submit">Save Weekly Requirement</button><p class="tiny" data-status role="status"></p>
-          </form><h3>Configured course loads</h3>${requirements}`, "panel")}
-        ${card(`<h2>Teacher Unavailability</h2>
-          <form id="availability-form">
-            <label class="field-label">Teacher</label><select class="select" name="teacher_name">${state.teachers.map((teacher) => `<option value="${esc(teacher.name)}">${esc(teacher.name)}</option>`).join("")}</select>
-            <label class="field-label">Unavailable slots (e.g. Monday:1, Thursday:3)</label><input class="input" name="slots" maxlength="500" value="${esc(savedUnavailability)}" placeholder="Leave empty if available all week">
-            <label class="field-label">Periods per day used for slot validation</label><input class="input" type="number" name="periods_per_day" min="1" max="12" value="${preferences.periodsPerDay}" required>
-            <button class="btn" type="submit">Save Availability</button><p class="tiny" data-status role="status"></p>
-          </form><p class="subtle">If no unavailable slots are recorded for a teacher, the scheduler treats that teacher as available for all configured slots.</p>`, "panel")}
+      <section class="setup-overview card">
+        <div class="setup-overview-copy"><span class="eyebrow">YOUR SCHEDULING BLUEPRINT</span><h2>${readiness === 100 ? "Your college is ready to schedule" : "Let’s get your college schedule-ready"}</h2>
+        <p>${readiness === 100 ? "All five setup areas are ready. You can now build and validate a full timetable." : "Follow the guided steps. Your progress saves as you go, and nothing is generated until you review it."}</p></div>
+        <div class="setup-progress" role="progressbar" aria-label="College setup readiness" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${readiness}">
+          <div class="setup-progress-top"><strong>${readiness}%</strong><span>${readySteps} of ${setupSteps.length} steps ready</span></div>
+          <div class="setup-progress-track"><i style="width:${readiness}%"></i></div>
+          <button class="btn ${readiness === 100 ? "green" : ""}" type="button" data-setup-review>${readiness === 100 ? "Review & generate" : `Continue: ${esc(setupSteps.find((step) => step.id === firstIncomplete)?.short || "Setup")}`}</button>
+        </div>
+      </section>
+      <div class="setup-stepper" role="group" aria-label="College setup steps">${tabMarkup}</div>
+      ${readinessCard}
+      <div class="setup-stage" data-setup-panel="classes" ${activeSetupStep !== "classes" ? "hidden" : ""}>
+        ${card(`<div class="setup-panel-heading"><span class="setup-icon">01</span><div><span class="eyebrow">FOUNDATION</span><h2>Class & section profiles</h2><p>Tell the scheduler who needs a timetable and how many students each section has.</p></div></div>
+          ${noActiveClasses ? `<div class="setup-empty"><strong>No classes yet</strong><p>Add your class or section first; you can return here without losing setup progress.</p><button class="btn" type="button" data-setup-assets>Open Manage Assets</button></div>` : `<form id="class-details-form" class="setup-form">
+            <label class="field-label" for="setup-class-name">Class / Section</label><select class="select" id="setup-class-name" name="class_name" required>${classOptions(className)}</select>
+            <div class="setup-field-grid">
+              <label class="field-label" for="setup-department">Department<input class="input" id="setup-department" name="department" maxlength="120" required value="${esc(savedClass.department || "")}" placeholder="e.g. Computer Science"></label>
+              <label class="field-label" for="setup-academic-year">Academic year<input class="input" id="setup-academic-year" name="academic_year" maxlength="120" required value="${esc(savedClass.academic_year || "")}" placeholder="e.g. 2026–27"></label>
+              <label class="field-label" for="setup-semester">Semester / year<input class="input" id="setup-semester" name="semester" maxlength="120" required value="${esc(savedClass.semester || "")}" placeholder="e.g. Semester 1"></label>
+              <label class="field-label" for="setup-section">Section / group<input class="input" id="setup-section" name="section" maxlength="120" required value="${esc(savedClass.section || "")}" placeholder="e.g. A"></label>
+              <label class="field-label" for="setup-class-capacity">Student capacity<input class="input" id="setup-class-capacity" type="number" name="capacity" min="1" max="5000" required value="${esc(savedClass.capacity || "")}" placeholder="Maximum enrollment"></label>
+            </div>
+            <div class="setup-form-footer"><p class="tiny">Room size checks use this student count.</p><button class="btn" type="submit">Save class profile</button></div><p class="tiny" data-status role="status"></p>
+          </form>`}`, "panel setup-workspace")}
+      </div>
+      <div class="setup-stage" data-setup-panel="subjects" ${activeSetupStep !== "subjects" ? "hidden" : ""}>
+        ${card(`<div class="setup-panel-heading"><span class="setup-icon">02</span><div><span class="eyebrow">COURSE CATALOG</span><h2>Official subject codes</h2><p>Connect each subject name with the code used by your college records and exports.</p></div></div>
+          ${noActiveSubjects ? `<div class="setup-empty"><strong>No subjects yet</strong><p>Add subjects before configuring their official codes.</p><button class="btn" type="button" data-setup-assets>Open Manage Assets</button></div>` : `<form id="subject-details-form" class="setup-form">
+            <label class="field-label" for="setup-subject-name">Subject</label><select class="select" id="setup-subject-name" name="subject_name" required>${subjectOptions(subjectName)}</select>
+            <label class="field-label" for="setup-subject-code">Official subject code<input class="input" id="setup-subject-code" name="subject_code" maxlength="40" required value="${esc(savedSubject.subject_code || "")}" placeholder="e.g. CSE101"></label>
+            <div class="setup-form-footer"><p class="tiny">Codes appear in timetable views and exports.</p><button class="btn" type="submit">Save subject code</button></div><p class="tiny" data-status role="status"></p>
+          </form>`}`, "panel setup-workspace")}
+      </div>
+      <div class="setup-stage" data-setup-panel="rooms" ${activeSetupStep !== "rooms" ? "hidden" : ""}>
+        ${card(`<div class="setup-panel-heading"><span class="setup-icon">03</span><div><span class="eyebrow">SPACE PLANNING</span><h2>Rooms & laboratories</h2><p>Capacity and room type are hard constraints. A practical marked as lab-required can only use a configured lab.</p></div></div>
+          ${noActiveRooms ? `<div class="setup-empty"><strong>No rooms or labs yet</strong><p>Add at least one usable space to allow scheduling.</p><button class="btn" type="button" data-setup-assets>Open Manage Assets</button></div>` : `<form id="room-details-form" class="setup-form">
+            <div class="setup-field-grid">
+              <label class="field-label" for="setup-room-type">Space type<select class="select" id="setup-room-type" name="room_type" required><option value="classroom" ${selectedRoomType === "classroom" ? "selected" : ""}>Classroom</option><option value="laboratory" ${selectedRoomType === "laboratory" ? "selected" : ""}>Laboratory</option></select></label>
+              <label class="field-label" for="setup-room-name">Room / lab<select class="select" id="setup-room-name" name="room_name" required>${roomOptions.length ? roomOptions.map((name) => `<option value="${esc(name)}" ${name === selectedRoom ? "selected" : ""}>${esc(name)}</option>`).join("") : `<option value="">Add a ${selectedRoomType === "laboratory" ? "lab" : "classroom"} in Manage Assets</option>`}</select></label>
+              <label class="field-label" for="setup-room-capacity">Usable seats<input class="input" id="setup-room-capacity" type="number" name="capacity" min="1" max="5000" required value="${esc(savedRoom.capacity || "")}" placeholder="Maximum students"></label>
+            </div>
+            <div class="setup-form-footer"><p class="tiny">Use actual usable seats, not the room’s theoretical maximum.</p><button class="btn" type="submit">Save room capacity</button></div><p class="tiny" data-status role="status"></p>
+          </form>`}`, "panel setup-workspace")}
+      </div>
+      <div class="setup-stage" data-setup-panel="loads" ${activeSetupStep !== "loads" ? "hidden" : ""}>
+        ${card(`<div class="setup-panel-heading"><span class="setup-icon">04</span><div><span class="eyebrow">WEEKLY PLAN</span><h2>Course loads by class</h2><p>Enter the real weekly lecture and practical counts. Practical counts mean sessions; each session occupies consecutive periods.</p></div></div>
+          ${noActiveClasses || noActiveSubjects ? `<div class="setup-empty"><strong>Classes and subjects are needed first</strong><p>Complete the earlier steps to define course loads accurately.</p></div>` : `<form id="requirement-form" class="setup-form">
+            <div class="setup-field-grid">
+              <label class="field-label" for="setup-requirement-class">Class / section<select class="select" id="setup-requirement-class" name="class_name" required>${classOptions(requirementClass)}</select></label>
+              <label class="field-label" for="setup-requirement-subject">Subject<select class="select" id="setup-requirement-subject" name="subject_name" required>${subjectOptions(requirementSubject)}</select></label>
+              <label class="field-label" for="setup-requirement-teacher">Teacher assignment<select class="select" id="setup-requirement-teacher" name="teacher_name">${teacherOptions}</select></label>
+              <label class="field-label" for="setup-lecture-count">Lectures each week<input class="input" id="setup-lecture-count" type="number" name="lecture_count" min="0" max="42" value="${esc(selectedRequirement.lecture_count ?? "")}" placeholder="e.g. 3" required></label>
+              <label class="field-label" for="setup-practical-count">Practical sessions each week<input class="input" id="setup-practical-count" type="number" name="practical_count" min="0" max="42" value="${esc(selectedRequirement.practical_count ?? "")}" placeholder="e.g. 1" required></label>
+              <label class="field-label" for="setup-practical-block">Periods per practical session<input class="input" id="setup-practical-block" type="number" name="practical_block_size" min="2" max="6" value="${esc(selectedRequirement.practical_block_size ?? 2)}" required></label>
+            </div>
+            <label class="setup-check"><input type="checkbox" name="requires_lab" ${selectedRequirement.requires_lab === undefined || selectedRequirement.requires_lab ? "checked" : ""}><span><strong>Practical sessions require a laboratory</strong><small>Turn this off only when practicals can use standard classrooms.</small></span></label>
+            <div class="setup-form-footer"><p class="tiny">Teacher choices are filtered to people qualified for this subject.</p><button class="btn" type="submit">Save course load</button></div><p class="tiny" data-status role="status"></p>
+          </form>`}
+          <div class="configured-loads"><div class="configured-loads-title"><h3>Configured course loads</h3><span>${state.requirements.length} total</span></div>${requirements}</div>`, "panel setup-workspace")}
+      </div>
+      <div class="setup-stage" data-setup-panel="faculty" ${activeSetupStep !== "faculty" ? "hidden" : ""}>
+        ${card(`<div class="setup-panel-heading"><span class="setup-icon">05</span><div><span class="eyebrow">REAL-WORLD CONSTRAINTS</span><h2>Faculty expertise & availability</h2><p>Only qualified, available teachers are considered by the scheduler. Set subject expertise first, then mark the periods each teacher cannot teach.</p></div></div>
+          <div class="setup-expertise-callout"><span aria-hidden="true">✦</span><div><strong>Teacher expertise is managed with faculty records</strong><small>Open Manage Assets → Teachers to map each teacher to the subjects they can teach.</small></div><button class="btn" type="button" data-setup-assets>Manage expertise</button></div>
+          ${noActiveTeachers ? `<div class="setup-empty"><strong>No teachers yet</strong><p>Add teachers and map their subject expertise before setting their weekly availability.</p><button class="btn" type="button" data-setup-assets>Open Manage Assets</button></div>` : `<form id="availability-form" class="setup-form">
+            <div class="setup-field-grid">
+              <label class="field-label" for="setup-availability-teacher">Teacher<select class="select" id="setup-availability-teacher" name="teacher_name" required>${state.teachers.map((teacher) => `<option value="${esc(teacher.name)}" ${teacher.name === selectedTeacher ? "selected" : ""}>${esc(teacher.name)}</option>`).join("")}</select></label>
+              <label class="field-label" for="setup-availability-periods">Periods per day<input class="input" id="setup-availability-periods" type="number" name="periods_per_day" min="1" max="12" value="${periods}" required></label>
+            </div>
+            <div class="availability-heading"><div><strong>Unavailable periods</strong><small>Select slots this teacher cannot teach. Leave all clear for full-week availability.</small></div><span class="availability-legend"><i></i> Unavailable</span></div>
+            <div class="availability-grid" id="availability-grid">${availabilityGrid}</div>
+            <div class="setup-form-footer"><p class="tiny" data-availability-summary>${savedUnavailability.length ? `${savedUnavailability.length} unavailable slot(s) marked.` : "No blocked slots · available all week."}</p><button class="btn" type="submit">Save teacher availability</button></div><p class="tiny" data-status role="status"></p>
+          </form>`}`, "panel setup-workspace")}
+      </div>
+      <div class="setup-footer">
+        <button class="btn setup-back" type="button" data-setup-prev ${previousStep ? "" : "disabled"}>← ${previousStep ? `Back to ${esc(previousStep.short)}` : "First step"}</button>
+        <span>${esc(currentStep.title)} · Step ${currentStepIndex + 1} of ${setupSteps.length}</span>
+        ${nextStep ? `<button class="btn" type="button" data-setup-next>Continue to ${esc(nextStep.short)} →</button>` : `<button class="btn green" type="button" data-setup-review>Review & generate →</button>`}
       </div>
     </div>`;
   }
@@ -818,6 +990,52 @@
       }
     }
     if (page === "college-setup") {
+      const goToSetupStep = (step) => {
+        activeSetupStep = step;
+        render("college-setup");
+        main.scrollTo({ top: 0, behavior: "smooth" });
+      };
+      main.querySelectorAll("[data-setup-step]").forEach((button) =>
+        button.addEventListener("click", () => goToSetupStep(button.dataset.setupStep)),
+      );
+      main.querySelector("[data-setup-next]")?.addEventListener("click", () => {
+        const index = ["classes", "subjects", "rooms", "loads", "faculty"].indexOf(activeSetupStep);
+        const nextStep = ["classes", "subjects", "rooms", "loads", "faculty"][index + 1];
+        if (nextStep) goToSetupStep(nextStep);
+      });
+      main.querySelector("[data-setup-prev]")?.addEventListener("click", () => {
+        const index = ["classes", "subjects", "rooms", "loads", "faculty"].indexOf(activeSetupStep);
+        const previousStep = ["classes", "subjects", "rooms", "loads", "faculty"][index - 1];
+        if (previousStep) goToSetupStep(previousStep);
+      });
+      main.querySelectorAll("[data-setup-review]").forEach((button) =>
+        button.addEventListener("click", () => {
+          const warnings = collegeSetupWarnings();
+          if (warnings.length) {
+            const stepByWarning = (warning) => {
+              if (/weekly|requirement|course load/i.test(warning)) return "loads";
+              if (/subject/i.test(warning)) return "subjects";
+              if (/room|lab/i.test(warning)) return "rooms";
+              if (/qualif|teacher|availability|expertise/i.test(warning)) return "faculty";
+              if (/class|section/i.test(warning)) return "classes";
+              return "faculty";
+            };
+            goToSetupStep(stepByWarning(warnings[0]));
+            return;
+          }
+          render("generate");
+          window.scrollTo({ top: 0, behavior: "smooth" });
+        }),
+      );
+      main.querySelectorAll("[data-setup-assets]").forEach((button) =>
+        button.addEventListener("click", () => {
+          category = activeSetupStep === "subjects" ? "subjects"
+            : activeSetupStep === "rooms" ? (setupSelections.roomType === "laboratory" ? "labs" : "classrooms")
+              : activeSetupStep === "faculty" ? "teachers"
+                : activeSetupStep === "loads" ? "classes" : "classes";
+          render("manage");
+        }),
+      );
       for (const [formId, kind] of [
         ["class-details-form", "class"],
         ["subject-details-form", "subject"],
@@ -834,43 +1052,124 @@
           });
         }
       }
-      $("#class-details-form select[name=class_name]")?.addEventListener("change", (event) => {
+      $("#setup-class-name")?.addEventListener("change", (event) => {
+        setupSelections.className = event.currentTarget.value;
         const details = state.class_details[event.currentTarget.value] || {};
         for (const field of ["department", "academic_year", "semester", "section", "capacity"]) {
           $(`#class-details-form [name=${field}]`).value = details[field] ?? "";
         }
       });
-      $("#subject-details-form select[name=subject_name]")?.addEventListener("change", (event) => {
+      $("#setup-subject-name")?.addEventListener("change", (event) => {
+        setupSelections.subjectName = event.currentTarget.value;
         const details = state.subject_details[event.currentTarget.value] || {};
         $("#subject-details-form [name=subject_code]").value = details.subject_code || "";
       });
-      const roomType = $("#room-details-form [name=room_type]");
-      const roomSelect = $("#room-details-form [name=room_name]");
-      const syncRoomChoices = () => {
-        const details = state.room_details.find((room) =>
-          room.room_type === roomType.value && room.room_name === roomSelect.value,
-        );
-        [...roomSelect.options].forEach((option) => {
-          option.hidden = option.dataset.roomType !== roomType.value;
-        });
-        const selected = roomSelect.selectedOptions[0];
-        if (!selected || selected.dataset.roomType !== roomType.value) {
-          const available = [...roomSelect.options].find((option) => option.dataset.roomType === roomType.value);
-          if (available) roomSelect.value = available.value;
+      const roomType = $("#setup-room-type");
+      const roomSelect = $("#setup-room-name");
+      const syncRoomChoices = (typeChanged = false) => {
+        if (!roomType || !roomSelect) return;
+        const type = roomType.value;
+        const rooms = type === "laboratory" ? state.labs : state.classrooms;
+        if (typeChanged || !rooms.includes(roomSelect.value)) {
+          roomSelect.innerHTML = rooms.length
+            ? rooms.map((name) => `<option value="${esc(name)}">${esc(name)}</option>`).join("")
+            : `<option value="">Add a ${type === "laboratory" ? "lab" : "classroom"} in Manage Assets</option>`;
         }
-        const current = state.room_details.find((room) =>
-          room.room_name === roomSelect.value && room.room_type === roomType.value,
+        const validRoom = rooms.includes(roomSelect.value) ? roomSelect.value : rooms[0] || "";
+        roomSelect.value = validRoom;
+        setupSelections.roomType = type;
+        setupSelections.roomName = validRoom;
+        const details = state.room_details.find((room) =>
+          room.room_type === type && room.room_name === validRoom,
         );
-        $("#room-details-form [name=capacity]").value = current?.capacity || "";
-        if (details && details.room_name === roomSelect.value) {
-          $("#room-details-form [name=capacity]").value = details.capacity || "";
+        $("#setup-room-capacity").value = details?.capacity || "";
+      };
+      roomType?.addEventListener("change", () => syncRoomChoices(true));
+      roomSelect?.addEventListener("change", () => {
+        setupSelections.roomName = roomSelect.value;
+        syncRoomChoices();
+      });
+      if (roomType) {
+        setupSelections.roomType = roomType.value;
+        setupSelections.roomName = roomSelect?.value || "";
+      }
+      const requirementClass = $("#setup-requirement-class");
+      const requirementSubject = $("#setup-requirement-subject");
+      const assignment = $("#setup-requirement-teacher");
+      const updateRequirementFields = () => {
+        if (!requirementClass || !requirementSubject) return;
+        setupSelections.requirementClass = requirementClass.value;
+        setupSelections.requirementSubject = requirementSubject.value;
+        const existing = state.requirements.find((item) =>
+          item.class_name === requirementClass.value && item.subject_name === requirementSubject.value,
+        ) || {};
+        $("#setup-lecture-count").value = existing.lecture_count ?? "";
+        $("#setup-practical-count").value = existing.practical_count ?? "";
+        $("#setup-practical-block").value = existing.practical_block_size ?? 2;
+        const labCheckbox = $("#requirement-form [name=requires_lab]");
+        if (labCheckbox) labCheckbox.checked = existing.requires_lab === undefined || Boolean(existing.requires_lab);
+        if (assignment) {
+          const qualified = state.teachers.filter((teacher) =>
+            (state.teacher_expertise[teacher.name] || []).includes(requirementSubject.value),
+          );
+          assignment.innerHTML = `<option value="">Auto-match from Teacher Expertise</option>${qualified.map((teacher) =>
+            `<option value="${esc(teacher.name)}">${esc(teacher.name)}</option>`,
+          ).join("")}`;
+          if (qualified.some((teacher) => teacher.name === existing.teacher_name)) {
+            assignment.value = existing.teacher_name;
+          }
+          const note = $("#requirement-form [data-qualified-note]");
+          if (note) note.textContent = qualified.length
+            ? `${qualified.length} qualified teacher${qualified.length === 1 ? "" : "s"} available · teacher remains optional for auto-assignment.`
+            : "No teacher is qualified yet. Assign expertise in Manage Assets → Teachers.";
         }
       };
-      roomType?.addEventListener("change", syncRoomChoices);
-      roomSelect?.addEventListener("change", syncRoomChoices);
-      $("#availability-form [name=teacher_name]")?.addEventListener("change", (event) => {
-        $("#availability-form [name=slots]").value = (state.teacher_unavailability[event.currentTarget.value] || [])
-          .map((slot) => `${slot.day}:${slot.period}`).join(", ");
+      requirementClass?.addEventListener("change", updateRequirementFields);
+      requirementSubject?.addEventListener("change", updateRequirementFields);
+      if (requirementClass && assignment) {
+        const note = $("#requirement-form .setup-form-footer .tiny");
+        if (note) note.dataset.qualifiedNote = "";
+      }
+      updateRequirementFields();
+      const availabilityForm = $("#availability-form");
+      const updateAvailabilityGrid = (teacherName, periodCount, preserveCurrent = false) => {
+        if (!availabilityForm) return;
+        const previous = new Set([...availabilityForm.querySelectorAll('input[name="unavailable_slots"]:checked')]
+          .map((input) => input.value));
+        const configured = state.teacher_unavailability[teacherName] || [];
+        const unavailable = new Set(configured.map((slot) => `${slot.day}:${slot.period}`));
+        const count = Math.max(1, Math.min(12, Number(periodCount) || 1));
+        const days = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+        $("#availability-grid").innerHTML = days.map((day) => `<div class="availability-day" style="grid-template-columns:88px repeat(${count},minmax(34px,1fr))"><strong>${day}</strong>${Array.from({ length: count }, (_, index) => {
+          const period = index + 1;
+          const value = `${day}:${period}`;
+          const checked = preserveCurrent ? previous.has(value) : unavailable.has(value);
+          return `<label class="availability-slot" title="${day}, period ${period}">
+            <input type="checkbox" name="unavailable_slots" value="${value}" ${checked ? "checked" : ""} aria-label="Mark ${day} period ${period} unavailable">
+            <span>P${period}</span>
+          </label>`;
+        }).join("")}</div>`).join("");
+        const checkedCount = $("#availability-grid").querySelectorAll('input[name="unavailable_slots"]:checked').length;
+        const summary = availabilityForm.querySelector("[data-availability-summary]");
+        if (summary) summary.textContent = checkedCount
+          ? `${checkedCount} unavailable slot(s) marked.`
+          : "No blocked slots · available all week.";
+      };
+      $("#setup-availability-teacher")?.addEventListener("change", (event) => {
+        setupSelections.teacherName = event.currentTarget.value;
+        updateAvailabilityGrid(event.currentTarget.value, $("#setup-availability-periods").value);
+      });
+      $("#setup-availability-periods")?.addEventListener("change", (event) => {
+        preferences.periodsPerDay = Number(event.currentTarget.value);
+        savePreferences();
+        updateAvailabilityGrid($("#setup-availability-teacher").value, event.currentTarget.value, true);
+      });
+      $("#availability-grid")?.addEventListener("change", (event) => {
+        if (event.target.matches('input[name="unavailable_slots"]')) {
+          const count = $("#availability-grid").querySelectorAll('input[name="unavailable_slots"]:checked').length;
+          const summary = availabilityForm.querySelector("[data-availability-summary]");
+          summary.textContent = count ? `${count} unavailable slot(s) marked.` : "No blocked slots · available all week.";
+        }
       });
       main.querySelectorAll("[data-delete-requirement]").forEach((button) => {
         button.addEventListener("click", async () => {

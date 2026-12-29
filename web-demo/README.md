@@ -41,6 +41,14 @@ the configured weekly course loads cannot populate all six days, generation is
 blocked with diagnostics instead of saving an incomplete week. Before
 generation, sign in and:
 
+**College Setup** is a guided five-step checklist: class profiles, official
+subject codes, room/lab capacities, weekly course loads, and faculty
+availability. Its readiness indicator points to incomplete records before
+generation. Assign subject expertise from **Manage Assets → Teachers**; in
+College Setup, select unavailable periods in the weekly grid (leave all slots
+clear to confirm full-week availability). Each save refreshes the checklist,
+and **Review & generate** opens the schedule-generation form.
+
 1. In **Manage Assets**, add or verify every active class/section, subject,
    teacher, classroom, and lab. Set each teacher's subject expertise.
 2. In **College Setup**, configure every class's department, academic year,
@@ -50,9 +58,9 @@ generation, sign in and:
    consecutive periods; mark whether they require a laboratory, and assign a
    qualified teacher or choose automatic assignment from Teacher Expertise.
 4. Record each active room's actual capacity and type. Confirm availability for
-   every active teacher; an empty unavailable-slot list explicitly confirms
-   full availability. Unavailable slots use `Day:period`, for example
-   `Monday:1, Thursday:3`.
+   every active teacher; leave the availability grid clear to explicitly
+   confirm full availability. The grid stores weekday/period slots, for
+   example Monday period 1 or Thursday period 3.
 5. In **Generate Schedule**, set the college's actual start time, period
    duration, and periods per day, then select **Generate and Validate Full
    Week**.
